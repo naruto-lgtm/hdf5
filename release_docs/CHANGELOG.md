@@ -83,6 +83,22 @@ We would like to thank the many HDF5 community members who contributed to this r
 
 ## Library
 
+### Fixed an out-of-bounds write when a metadata write overlaps a capped metadata accumulator
+
+   `H5F__accum_write()` grows the metadata accumulator around a write that overlaps one of its
+   ends, and computes where the new metadata goes in the accumulator buffer from the write
+   address and the accumulator's location. `H5F__accum_adjust()` caps the accumulator at its
+   maximum size by dropping part of it, and when appending it also moves the accumulator's
+   location forward, which invalidates those offsets. The append path then derived a buffer
+   offset that underflowed and copied the new metadata before the start of the accumulator
+   buffer, and the prepend path passed an underflowed length to `memmove()`. Both are reachable
+   from `H5Fopen()` on a corrupted file. When the accumulator and the new metadata are too large
+   to be accumulated together, the accumulator's dirty region is now written out and the
+   accumulator is replaced by the new metadata, which is what the library already does for a
+   write that does not touch the accumulator at all.
+
+   See also GitHub issue #5834.
+
 ### Fixed a division by zero when opening a chunked dataset with a zero-sized chunk dimension
 
    `H5D__chunk_set_info_real()` computed the number of chunks in each dimension by dividing

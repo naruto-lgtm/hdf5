@@ -47,6 +47,7 @@ unsigned test_accum_overlap_clean(H5F_t *f);
 unsigned test_accum_overlap_size(H5F_t *f);
 unsigned test_accum_non_overlap_size(H5F_t *f);
 unsigned test_accum_adjust(H5F_t *f);
+unsigned test_accum_overlap_adjust(H5F_t *f);
 unsigned test_read_after(H5F_t *f);
 unsigned test_free(H5F_t *f);
 unsigned test_big(H5F_t *f);
@@ -128,6 +129,7 @@ main(void)
     nerrors += test_accum_overlap_size(f);
     nerrors += test_accum_non_overlap_size(f);
     nerrors += test_accum_adjust(f);
+    nerrors += test_accum_overlap_adjust(f);
     nerrors += test_read_after(f);
     nerrors += test_free(f);
     nerrors += test_big(f);
@@ -1436,6 +1438,115 @@ error:
 
     return 1;
 } /* test_accum_adjust */
+
+/*-------------------------------------------------------------------------
+ * Function:    test_accum_overlap_adjust
+ *
+ * Purpose:     This test overlaps the accumulator with a block that is large
+ *              enough that the accumulator has to be capped at its maximum
+ *              size to make room for it.  Capping the accumulator drops part
+ *              of it, and when appending also moves the region it covers, so
+ *              the accumulator is replaced by the new block instead of being
+ *              grown around it.
+ *
+ * Return:      Success: SUCCEED
+ *              Failure: FAIL
+ *
+ *-------------------------------------------------------------------------
+ */
+unsigned
+test_accum_overlap_adjust(H5F_t *f)
+{
+    int      i = 0;
+    int      s = 1048576; /* size of buffer */
+    int32_t *wbuf, *rbuf;
+
+    TESTING("overlapping write that caps the accumulator");
+
+    /* Allocate buffers */
+    wbuf = (int32_t *)malloc((size_t)s * sizeof(int32_t));
+    assert(wbuf);
+    rbuf = (int32_t *)calloc((size_t)s, sizeof(int32_t));
+    assert(rbuf);
+
+    /* Fill up write buffer */
+    for (i = 0; i < s; i++)
+        wbuf[i] = i + 1;
+
+    /* ================================================================= */
+    /* Case 1: Block overlapping the end of a small accumulator          */
+    /* ================================================================= */
+
+    /* Put a small piece of metadata in the accumulator */
+    if (accum_write(72, 48, wbuf) < 0)
+        FAIL_STACK_ERROR;
+
+    /* Write a block that starts inside the accumulator and runs past its end,
+     * with the two together larger than the maximum accumulator size */
+    if (accum_write(107, (1024 * 1024) - 23, (char *)wbuf + 48) < 0)
+        FAIL_STACK_ERROR;
+
+    /* The part of the first block that the second one doesn't cover has to
+     * have been written out before the accumulator was replaced */
+    if (accum_read(72, 35, rbuf) < 0)
+        FAIL_STACK_ERROR;
+    if (memcmp(wbuf, rbuf, (size_t)35) != 0)
+        TEST_ERROR;
+
+    /* Read back and verify the second block */
+    if (accum_read(107, (1024 * 1024) - 23, rbuf) < 0)
+        FAIL_STACK_ERROR;
+    if (memcmp((char *)wbuf + 48, rbuf, (size_t)(1024 * 1024) - 23) != 0)
+        TEST_ERROR;
+
+    /* Reset accumulator for next case */
+    if (accum_reset(f) < 0)
+        FAIL_STACK_ERROR;
+
+    /* ================================================================= */
+    /* Case 2: Block overlapping the front of a large accumulator        */
+    /* ================================================================= */
+
+    /* Put a large piece of metadata in the accumulator */
+    if (accum_write(1000000, 600000, wbuf) < 0)
+        FAIL_STACK_ERROR;
+
+    /* Write a block that starts before the accumulator and ends inside it,
+     * with the two together larger than the maximum accumulator size */
+    if (accum_write(400000, 700000, (char *)wbuf + 600000) < 0)
+        FAIL_STACK_ERROR;
+
+    /* Read back and verify the second block */
+    if (accum_read(400000, 700000, rbuf) < 0)
+        FAIL_STACK_ERROR;
+    if (memcmp((char *)wbuf + 600000, rbuf, (size_t)700000) != 0)
+        TEST_ERROR;
+
+    /* The tail of the first block is outside the new accumulator and has to
+     * have been written out */
+    if (accum_read(1100000, 500000, rbuf) < 0)
+        FAIL_STACK_ERROR;
+    if (memcmp((char *)wbuf + 100000, rbuf, (size_t)500000) != 0)
+        TEST_ERROR;
+
+    if (accum_reset(f) < 0)
+        FAIL_STACK_ERROR;
+
+    PASSED();
+
+    /* Release memory */
+    free(wbuf);
+    free(rbuf);
+
+    return 0;
+
+error:
+    /* Release memory */
+    free(wbuf);
+    free(rbuf);
+
+    return 1;
+} /* test_accum_overlap_adjust */
 
 /*-------------------------------------------------------------------------
  * Function:    test_read_after

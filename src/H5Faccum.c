@@ -477,7 +477,15 @@ H5F__accum_write(H5F_shared_t *f_sh, H5FD_mem_t map_type, haddr_t addr, size_t s
                 /* Check if the piece of metadata being written overlaps the metadata accumulator */
                 else if (H5_addr_defined(accum->loc) &&
                          H5_addr_overlap(addr, size, accum->loc, accum->size)) {
-                    size_t add_size; /* New size of the accumulator buffer */
+                    size_t  add_size;      /* New size of the accumulator buffer */
+                    hsize_t combined_size; /* Size of the accumulator and the new metadata together */
+
+                    /* Size the accumulator would have to reach to hold itself and the new metadata.
+                     * H5F__accum_adjust() caps the accumulator at H5F_ACCUM_MAX_SIZE by dropping part
+                     * of it, and when appending it also moves 'accum->loc' forward, which invalidates
+                     * the buffer offsets the two growing branches below compute from 'addr' and
+                     * 'accum->loc'. Replace the accumulator instead when the two don't fit together. */
+                    combined_size = MAX((addr + size), (accum->loc + accum->size)) - MIN(addr, accum->loc);
 
                     /* Check if the new metadata is entirely within the current accumulator */
                     if (addr >= accum->loc && (addr + size) <= (accum->loc + accum->size)) {
@@ -510,7 +518,8 @@ H5F__accum_write(H5F_shared_t *f_sh, H5FD_mem_t map_type, haddr_t addr, size_t s
                         } /* end else */
                     }     /* end if */
                     /* Check if the new metadata overlaps the beginning of the current accumulator */
-                    else if (addr < accum->loc && (addr + size) <= (accum->loc + accum->size)) {
+                    else if (addr < accum->loc && (addr + size) <= (accum->loc + accum->size) &&
+                             combined_size <= H5F_ACCUM_MAX_SIZE) {
                         size_t old_offset; /* Offset of old data within the accumulator buffer */
 
                         /* Calculate the amount we will need to add to the accumulator size, based on the
@@ -551,7 +560,8 @@ H5F__accum_write(H5F_shared_t *f_sh, H5FD_mem_t map_type, haddr_t addr, size_t s
                         } /* end else */
                     }     /* end if */
                     /* Check if the new metadata overlaps the end of the current accumulator */
-                    else if (addr >= accum->loc && (addr + size) > (accum->loc + accum->size)) {
+                    else if (addr >= accum->loc && (addr + size) > (accum->loc + accum->size) &&
+                             combined_size <= H5F_ACCUM_MAX_SIZE) {
                         size_t dirty_off; /* Offset of dirty region */
 
                         /* Calculate the amount we will need to add to the accumulator size, based on the
@@ -589,8 +599,21 @@ H5F__accum_write(H5F_shared_t *f_sh, H5FD_mem_t map_type, haddr_t addr, size_t s
                             accum->dirty     = true;
                         } /* end else */
                     }     /* end if */
-                    /* New metadata overlaps both ends of the current accumulator */
+                    /* New metadata overlaps both ends of the current accumulator, or the two are
+                     * too large to accumulate together */
                     else {
+                        /* Write out the dirty region before the accumulator is replaced, unless the
+                         * new metadata covers all of it */
+                        if (accum->dirty &&
+                            (addr > accum->loc || (addr + size) < (accum->loc + accum->size))) {
+                            if (H5FD_write(file, H5FD_MEM_DEFAULT, accum->loc + accum->dirty_off,
+                                           accum->dirty_len, accum->buf + accum->dirty_off) < 0)
+                                HGOTO_ERROR(H5E_IO, H5E_WRITEERROR, FAIL, "file write failed");
+
+                            /* Reset accumulator dirty flag */
+                            accum->dirty = false;
+                        } /* end if */
+
                         /* Check if we need more buffer space */
                         if (size > accum->alloc_size) {
                             size_t new_alloc_size; /* New size of accumulator */
