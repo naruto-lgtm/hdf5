@@ -423,6 +423,88 @@ error:
     return -1;
 } /* end test_decode_corrupted_layout_ndims() */
 
+/* Regression test for a heap buffer overflow in H5P__facc_cache_config_dec().
+ * That decoder copied the metadata cache config's trace_file_name out of the
+ * encoded buffer with strcpy(), trusting a null terminator inside the
+ * fixed-width field. A crafted encoded FAPL whose field is not terminated made
+ * strcpy() write past the decode target. The fix copies the field width and
+ * terminates it explicitly. This faults under AddressSanitizer on the
+ * unpatched library and is handled cleanly after the fix. */
+static int
+test_decode_cache_config_trace_name(void)
+{
+    hid_t               fapl    = H5I_INVALID_HID;
+    hid_t               decoded = H5I_INVALID_HID;
+    H5AC_cache_config_t config;
+    void               *buf    = NULL;
+    size_t              nalloc = 0;
+    size_t              i;
+    size_t              field_off = 0;
+    const char         *marker    = "trace_name_marker";
+    const size_t        pad       = 8192; /* zero tail so post-fix reads stop */
+
+    TESTING("decode of unterminated cache config trace file name");
+
+    if ((fapl = H5Pcreate(H5P_FILE_ACCESS)) < 0)
+        FAIL_STACK_ERROR;
+
+    memset(&config, 0, sizeof(config));
+    config.version = H5AC__CURR_CACHE_CONFIG_VERSION;
+    if (H5Pget_mdc_config(fapl, &config) < 0)
+        FAIL_STACK_ERROR;
+    strcpy(config.trace_file_name, marker);
+    if (H5Pset_mdc_config(fapl, &config) < 0)
+        FAIL_STACK_ERROR;
+
+    if (H5Pencode2(fapl, NULL, &nalloc, H5P_DEFAULT) < 0)
+        FAIL_STACK_ERROR;
+    if (NULL == (buf = calloc(1, nalloc + pad)))
+        FAIL_PUTS_ERROR("allocation failed");
+    if (H5Pencode2(fapl, buf, &nalloc, H5P_DEFAULT) < 0)
+        FAIL_STACK_ERROR;
+
+    /* Locate the trace_file_name field in the encoded buffer */
+    for (i = 0; i + strlen(marker) <= nalloc; i++)
+        if (0 == memcmp((char *)buf + i, marker, strlen(marker))) {
+            field_off = i;
+            break;
+        }
+    if (field_off == 0)
+        FAIL_PUTS_ERROR("could not locate trace_file_name field");
+
+    /* Overwrite the field and the remaining encoded bytes with non-null data
+     * so the field carries no terminator; the zeroed tail stops the copy. */
+    memset((char *)buf + field_off, 0xAB, nalloc - field_off);
+
+    /* On the unpatched library this writes past the decode target; after the
+     * fix the field width bounds the copy and decoding fails cleanly. */
+    H5E_BEGIN_TRY
+    {
+        decoded = H5Pdecode(buf);
+    }
+    H5E_END_TRY
+
+    if (decoded >= 0 && H5Pclose(decoded) < 0)
+        FAIL_STACK_ERROR;
+
+    free(buf);
+    if (H5Pclose(fapl) < 0)
+        FAIL_STACK_ERROR;
+
+    PASSED();
+    return 0;
+
+error:
+    free(buf);
+    H5E_BEGIN_TRY
+    {
+        H5Pclose(decoded);
+        H5Pclose(fapl);
+    }
+    H5E_END_TRY
+    return -1;
+} /* end test_decode_cache_config_trace_name() */
+
 int
 main(void)
 {
@@ -485,6 +567,9 @@ main(void)
 
     H5AC_cache_image_config_t my_cache_image_config = {H5AC__CURR_CACHE_IMAGE_CONFIG_VERSION, true, false,
                                                        -1};
+
+    if (test_decode_cache_config_trace_name() < 0)
+        goto error;
 
     /* Loop through all the combinations of low/high version bounds */
     for (low = H5F_LIBVER_EARLIEST; low < H5F_LIBVER_NBOUNDS; low++) {

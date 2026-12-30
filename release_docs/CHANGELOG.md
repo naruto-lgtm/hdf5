@@ -181,6 +181,14 @@ Fixes GitHub issue #6757.
 
    The number of source mappings in a virtual dataset's layout is read from the file and was used to size the mapping list without being checked. A corrupted file could declare a count large enough to overflow the allocation size, so a small buffer was allocated while the library still read and wrote the full number of entries, writing past the end of the buffer when the dataset was opened. The library now rejects a mapping count that would overflow the allocation or that is larger than the global heap block holding the mappings. `H5Pdecode()` likewise rejects an encoded dataset creation property list whose virtual mapping count would overflow, and no longer leaks the partially decoded mappings when decoding fails.
 
+### Fixed a heap buffer overflow when decoding a property list with a corrupted cache config
+
+   When `H5Pdecode()` decodes a file access property list, the metadata cache config's
+   `trace_file_name` was copied out of the encoded buffer with `strcpy()`, which trusts a
+   null terminator inside the fixed-width field. An encoded property list whose field is
+   not terminated made the copy run past the decode target and write out of bounds. The
+   decoder now copies the field width and terminates it explicitly.
+
 ### Fixed conversion of small negative floating-point values to signed integers
 
    The software floating-point to integer conversion, used for example for big-endian

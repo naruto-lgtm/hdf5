@@ -4181,7 +4181,11 @@ H5P__facc_cache_config_dec(const void **_pp, void *_value)
 
     H5_DECODE_UNSIGNED(*pp, config->close_trace_file);
 
-    strcpy(config->trace_file_name, (const char *)(*pp));
+    /* trace_file_name is a fixed-width field; the encoded bytes may not be
+     * null terminated, so copy the field width and terminate it explicitly
+     * rather than running strcpy() off the end of the buffer */
+    H5MM_memcpy(config->trace_file_name, *pp, (size_t)(H5AC__MAX_TRACE_FILE_NAME_LEN + 1));
+    config->trace_file_name[H5AC__MAX_TRACE_FILE_NAME_LEN] = '\0';
     *pp += H5AC__MAX_TRACE_FILE_NAME_LEN + 1;
 
     H5_DECODE_UNSIGNED(*pp, config->evictions_enabled);
